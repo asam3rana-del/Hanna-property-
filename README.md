@@ -18,11 +18,11 @@ Marla ka size (225 / 272.25 sq ft) har property ke saath mehfooz hota hai; Setti
 
 ## Build (GitHub Actions)
 1. Naya repo, is folder ka sab kuch (`.github` samait) push karein.
-2. Secrets: `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_PASSWORD` (baqi Hanna apps wale), aur update ke liye `UPDATES_TOKEN`.
+2. Secrets: `KEYSTORE_BASE64`, `KEYSTORE_PASSWORD`, `KEY_PASSWORD` (is app ki apni key: `Hanna-Property-Keys-PRIVATE.html`), aur update ke liye `UPDATES_TOKEN`.
 3. Actions > **Build**: `android-apk`, `android-aab`, `windows-build`.
 
 App ID `com.hannasolutions.property` — kabhi na badlein. Online sync: `docs/CLOUD_SYNC_SETUP.md` (naya Firebase project, `firebase/firestore.rules` publish karein).
-License: `docs/LICENSE.md` (abhi band).
+License: `docs/LICENSE.md`.
 
 ## Test
 `flutter test` — hisaab, match, ijazatein, aur har screen (English / Urdu / PC).

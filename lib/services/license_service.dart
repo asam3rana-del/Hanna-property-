@@ -77,12 +77,11 @@ class LicenseService {
   LicenseService._();
 
   /// Hanna Solutions ki license PUBLIC key (private key sirf generator ke paas — app mein KABHI nahi).
-  /// Hanna Property ki apni key-pair abhi nahi bani (Hanna School wali yahan NAHI chalti).
-  static const publicKeyB64 = '';
+  /// Hanna Property ki apni key-pair (generator: Hanna-Property-Keys-PRIVATE.html — sirf owner ke paas).
+  static const publicKeyB64 = 'O0yoWDVHZasodOvx6smSMXKb4arqrQS++EhAM69+tS4=';
 
-  /// false = license / trial ki pabandi band (Version 1: testing). Bechne se pehle apni key-pair bana kar
-  /// [publicKeyB64] bharein aur isay true karein — docs/LICENSE.md.
-  static const enforced = false;
+  /// false = license / trial ki pabandi band.
+  static const enforced = true;
   static const appCode = 'hanna_property';
   static const keyPrefix = 'HF1';
   static const trialDays = 14;

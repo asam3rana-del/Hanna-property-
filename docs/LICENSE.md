@@ -1,8 +1,6 @@
-# License (abhi band)
+# License
 
-Version 1 testing ke liye hai: `LicenseService.enforced = false`, is liye trial / license ki koi pabandi nahi.
-Customer ko bechne se pehle:
-
-1. Hanna Property ki **apni** Ed25519 key-pair aur generator banayein (Hanna School wali keys yahan nahi chalti). App code `hanna_property`.
-2. PUBLIC key `lib/services/license_service.dart` ke `publicKeyB64` mein; `enforced = true`.
-3. PRIVATE key sirf owner ke paas — repo mein kabhi nahi.
+- Pehle 14 din muft trial. Phir license key ke baghair app sirf license screen par rukti hai (data mehfooz, backup wahan se bhi).
+- Customer Settings > License se apni **Device ID** (`HF-XXXX-XXXX`) bhejta hai. Key `Hanna-Property-Keys-PRIVATE.html` se banti hai (offline).
+- Us file mein PRIVATE license key aur Android signing key dono hain. **Is repo mein kabhi na daalein.** App mein sirf public key hai.
+- License khatam hone ke baad 3 din mohlat. Tareekh peeche karne se muddat nahi barhti.
