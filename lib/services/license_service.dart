@@ -249,6 +249,7 @@ class LicenseService {
         'half_yearly' => '6 Months',
         'yearly' => 'Yearly',
         'lifetime' => 'Lifetime',
+        'days' => 'Custom period',
         _ => 'Free trial',
       };
 }

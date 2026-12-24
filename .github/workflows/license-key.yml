@@ -1,0 +1,59 @@
+# Hanna Property — license key banao (phone se bhi): GitHub > Actions > "License key" > Run workflow.
+# Device ID (customer ki License screen se) + plan do; key run ke "Summary" mein milegi — copy kar ke WhatsApp karein.
+# Zaroori (ek dafa): repo secret HANNA_LICENSE_PRIVATE_KEY (Hanna-Property-Keys-PRIVATE.html se; har Hanna app ki alag).
+name: License key
+
+on:
+  workflow_dispatch:
+    inputs:
+      device_id:
+        description: 'Device ID (jaise HF-7K2M-9QX4)'
+        required: true
+      plan:
+        description: 'Plan'
+        type: choice
+        options: [yearly, monthly, lifetime, days]
+        default: yearly
+      amount:
+        description: 'Kitne: yearly = saal, monthly = mahine, days = din (lifetime mein ignore)'
+        required: false
+        default: '1'
+      customer:
+        description: 'Agency ka naam (license mein bhi likha jata hai)'
+        required: false
+        default: ''
+
+permissions:
+  contents: read
+
+jobs:
+  issue:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: 20
+      - name: Issue key
+        env:
+          HANNA_LICENSE_PRIVATE_KEY: ${{ secrets.HANNA_LICENSE_PRIVATE_KEY }}
+          DEVICE: ${{ inputs.device_id }}
+          PLAN: ${{ inputs.plan }}
+          AMOUNT: ${{ inputs.amount }}
+          CUSTOMER: ${{ inputs.customer }}
+        run: |
+          set -euo pipefail
+          OUT=$(node tools/license/hanna_license.js --device "$DEVICE" --agency "$CUSTOMER" --plan "$PLAN" --amount "$AMOUNT")
+          {
+            echo "## Hanna Property license key"
+            echo ""
+            echo "**$(printf '%s\n' "$OUT" | sed -n 1p)**  "
+            echo "**$(printf '%s\n' "$OUT" | sed -n 2p)**"
+            echo ""
+            echo '```'
+            printf '%s\n' "$OUT" | tail -n 1
+            echo '```'
+            echo ""
+            echo "Ye poori key copy kar ke customer ko bhejein — app mein Settings > License mein paste kare."
+          } >> "$GITHUB_STEP_SUMMARY"
