@@ -12,7 +12,7 @@ class AppInfo {
   static const developer = 'Asam Hameed';
   static const business = 'Hanna Solutions';
   static const appId = 'com.hannasolutions.property';
-  static const address = 'Ibtisaam Traders, Bhikhi';
+  static const address = 'Hanna Solutions, Bhikhi, District Sheikhupura';
   static const supportEmail = 'hannasolutions1@gmail.com';
   static const supportPhone = '03006296815';
   static const supportWhatsAppIntl = '923006296815';

@@ -29,6 +29,7 @@ import '../utils/loc.dart';
 import '../widgets/refresh.dart';
 import '../widgets/ui.dart';
 import '../widgets/watermark.dart';
+import 'about_screen.dart';
 import 'cloud_setup_screen.dart';
 import 'license_screen.dart';
 import 'login_screen.dart';
@@ -595,6 +596,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
             ),
             SectionTitle(Loc.t('About', 'تعارف')),
             PCard(
+              onTap: () => push(context, const AboutScreen()),
               child: Column(crossAxisAlignment: CrossAxisAlignment.stretch, children: [
                 Row(children: [
                   const GymLogo(size: 54),
@@ -607,6 +609,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
                       Text('${AppInfo.business} · ${AppInfo.developer}', style: TextStyle(color: pal.gold, fontSize: 12.5)),
                     ]),
                   ),
+                  Icon(Icons.chevron_right, color: pal.muted),
                 ]),
                 const SizedBox(height: 12),
                 OutlinedButton.icon(

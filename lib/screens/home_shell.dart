@@ -10,6 +10,7 @@ import '../sync/gym_sync.dart';
 import '../utils/loc.dart';
 import '../widgets/refresh.dart';
 import '../widgets/ui.dart';
+import 'about_screen.dart';
 import 'audit_screen.dart';
 import 'clients_screen.dart';
 import 'cloud_setup_screen.dart';
@@ -276,6 +277,8 @@ class MoreScreen extends StatelessWidget {
             pal.purple, pal.purpleSoft, () => push(context, const AuditScreen())),
       (Icons.settings_outlined, Loc.t('Settings', 'سیٹنگز'), Loc.t('Agency, marla size, commission, backup', 'ایجنسی، مرلہ، کمیشن، بیک اپ'),
           pal.muted, pal.cardAlt, () => push(context, const SettingsScreen())),
+      (Icons.info_outline, Loc.t('About', 'ایپ کے بارے میں'), Loc.t('Support, update, Hanna series', 'سپورٹ، اپڈیٹ، حنا سیریز'), pal.gold, pal.goldSoft,
+          () => push(context, const AboutScreen())),
     ];
     final cols = MediaQuery.sizeOf(context).width >= 1100 ? 3 : (MediaQuery.sizeOf(context).width >= 600 ? 2 : 1);
     return Scaffold(

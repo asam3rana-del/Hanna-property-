@@ -578,4 +578,4 @@ jobs:
           else
             gh api -X PUT "repos/$UPDATES_REPO/contents/property.json" -f message="property-$BUILD" -f content="$CONTENT" > /dev/null
           fi
-          echo "Update published: agency-$BUILD"
+          echo "Update published: property-$BUILD"

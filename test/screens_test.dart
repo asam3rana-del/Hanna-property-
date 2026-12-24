@@ -8,6 +8,7 @@ import 'package:hanna_property/db/property_repo.dart';
 import 'package:hanna_property/db/user_repository.dart';
 import 'package:hanna_property/models/models.dart';
 import 'package:hanna_property/models/property_models.dart';
+import 'package:hanna_property/screens/about_screen.dart';
 import 'package:hanna_property/screens/clients_screen.dart';
 import 'package:hanna_property/screens/deals_screen.dart';
 import 'package:hanna_property/screens/expenses_screen.dart';
@@ -143,6 +144,9 @@ void main() {
     await open(t, '17_expenses', const ExpensesScreen());
     await open(t, '18_settings', const SettingsScreen(), scroll: 420);
     await open(t, '19_more', const MoreScreen());
+    await open(t, '24_about', const AboutScreen());
+    await open(t, '25_about_b', const AboutScreen(), scroll: 700);
+    await open(t, '26_about_ur', const AboutScreen(), urdu: true, dark: false);
     Session.role = 'reception';
     await open(t, '20_home_staff', const HomeShell());
     await open(t, '21_property_staff', PropertyDetailScreen(house));
