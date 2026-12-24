@@ -10,3 +10,7 @@
 .flutter-plugins
 .flutter-plugins-dependencies
 build/
+
+# Firebase emulator
+*-debug.log
+node_modules/
