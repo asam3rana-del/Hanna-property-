@@ -1,0 +1,5 @@
+# Hanna Fitness — sab code lib/ aur test/ mein hai.
+# CI: `flutter analyze --no-fatal-infos --no-fatal-warnings` (sirf errors build rokte hain).
+analyzer:
+  exclude:
+    - build/**

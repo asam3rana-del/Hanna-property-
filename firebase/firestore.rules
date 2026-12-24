@@ -1,0 +1,120 @@
+rules_version = '2';
+
+// Hanna Property — device authorization + server-enforced device role.
+// Create gym_members/<Firebase UID> in Firebase Console, for example:
+//   Owner:     { gym: "AGENCY-CODE", name: "Owner phone", owner: true, access: "admin" }
+//   Manager:   { gym: "AGENCY-CODE", name: "Office PC", access: "manager" }
+//   Reception: { gym: "AGENCY-CODE", name: "Staff phone", access: "reception" }
+// (field ka naam `gym` hi hai — Hanna series ka mushtarka sync.)
+// Missing access defaults to reception (safe default). `owner: true` grants full access.
+// IMPORTANT: Firestore authenticates the device UID, not the local staff login. Keep
+// reception-only devices limited to reception accounts as well as setting access=reception.
+service cloud.firestore {
+  match /databases/{database}/documents {
+    function memberDoc() {
+      return /databases/$(database)/documents/gym_members/$(request.auth.uid);
+    }
+
+    // Multi-branch owner: one device, several agencies → { gym: "MAIN-CODE", branches: ["CODE-2", "CODE-3"] }.
+    function isMember(gym) {
+      return request.auth != null
+        && exists(memberDoc())
+        && (get(memberDoc()).data.gym == gym
+            || gym in get(memberDoc()).data.get('branches', []));
+    }
+
+    function isOwnerOf(gym) {
+      return isMember(gym)
+        && get(memberDoc()).data.get('owner', false) == true;
+    }
+
+    function accessLevel(gym) {
+      return get(memberDoc()).data.get('access', 'reception');
+    }
+
+    function isManagerDevice(gym) {
+      return isMember(gym) && accessLevel(gym) == 'manager';
+    }
+
+    function isReceptionDevice(gym) {
+      return isMember(gym) && accessLevel(gym) == 'reception';
+    }
+
+    function receptionCanCreate(table) {
+      return table in ['clients', 'properties', 'property_photos', 'requirements', 'match_log'];
+    }
+
+    function canReadTable(gym, table) {
+      return isOwnerOf(gym)
+        || isManagerDevice(gym)
+        || (isReceptionDevice(gym)
+            && (table == '_state' || receptionCanCreate(table)));
+    }
+
+    function canCreateTable(gym, table) {
+      return isOwnerOf(gym)
+        || (isManagerDevice(gym) && table != 'users' && table != 'settings' && table != 'audit_log')
+        || (isReceptionDevice(gym)
+            && table != 'users' && table != 'settings' && table != 'audit_log'
+            && receptionCanCreate(table)
+            && request.resource.data.get('deleted', 0) == 0);
+    }
+
+    function canUpdateTable(gym, table) {
+      return isOwnerOf(gym)
+        || (isManagerDevice(gym) && table != 'users' && table != 'settings' && table != 'audit_log')
+        || (isReceptionDevice(gym)
+            && receptionCanCreate(table)
+            && request.resource.data.get('deleted', 0) == 0);
+    }
+
+    match /gym_members/{uid} {
+      allow get: if request.auth != null && request.auth.uid == uid;
+      allow list: if isMember(resource.data.gym);
+      allow delete: if request.auth != null
+        && request.auth.uid != uid
+        && isOwnerOf(resource.data.gym);
+      allow create, update: if false;
+    }
+
+    match /gyms/{gym}/users/{rowId} {
+      // Approved devices can read synced local accounts; only owner device can change them.
+      allow read: if isMember(gym);
+      allow create, update, delete: if isOwnerOf(gym);
+    }
+
+    match /gyms/{gym}/settings/{rowId} {
+      allow read: if isMember(gym);
+      allow create, update, delete: if isOwnerOf(gym);
+    }
+
+    match /gyms/{gym}/_state/{rowId} {
+      // Every approved device must publish its table sync watermark in the same commit.
+      allow read: if isMember(gym);
+      allow create, update: if isMember(gym);
+      allow delete: if false;
+    }
+
+
+    match /gyms/{gym}/audit_log/{rowId} {
+      allow read: if isMember(gym);
+      allow create: if isMember(gym);
+      // Sync retries may update only server_at; audit content remains immutable.
+      allow update: if isMember(gym)
+        && request.resource.data.diff(resource.data).affectedKeys().hasOnly(['server_at']);
+      allow delete: if false;
+    }
+
+    match /gyms/{gym}/{table}/{rowId} {
+      allow read: if table != 'users' && table != 'settings' && table != 'audit_log'
+        && canReadTable(gym, table);
+      allow create: if canCreateTable(gym, table);
+      allow update: if canUpdateTable(gym, table);
+      allow delete: if table != '_state' && (isOwnerOf(gym) || (isManagerDevice(gym) && table != 'users' && table != 'settings' && table != 'audit_log'));
+    }
+
+    match /{document=**} {
+      allow read, write: if false;
+    }
+  }
+}
