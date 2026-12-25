@@ -49,6 +49,8 @@ class GymDb {
   static String newId() => _uuid.v4();
 
   Database? _db;
+  Future<Database>? _opening;
+  Completer<void>? _gate;
   final Map<String, Set<String>> _columns = {};
 
   /// Branch ki DB file (BranchService set karta hai). Pehli / akeli branch = [fileName].
@@ -60,7 +62,28 @@ class GymDb {
   Future<Database> get database async {
     final o = Zone.current[_zoneKey];
     if (o is Database) return o;
-    return _db ??= await _open();
+    final g = _gate;
+    if (g != null && Zone.current[_ownerKey] != true) await g.future; // restore chal raha hai
+    final d = _db;
+    if (d != null) return d;
+    return _db = await (_opening ??= _open().whenComplete(() => _opening = null));
+  }
+
+  static const _ownerKey = #hannaGymDbExclusive;
+
+  /// Restore: [body] ke dauran DB sirf usi ke paas. Koi screen / timer beech mein DB maange to intezar kare —
+  /// warna file badalte waqt purani (ya khali) file dobara khul sakti thi.
+  Future<T> exclusive<T>(Future<T> Function() body) async {
+    while (_gate != null) {
+      await _gate!.future;
+    }
+    final g = _gate = Completer<void>();
+    try {
+      return await runZoned(body, zoneValues: {_ownerKey: true});
+    } finally {
+      _gate = null;
+      g.complete();
+    }
   }
 
   Future<String> get path async => join(await getDatabasesPath(), activeFile);
@@ -126,6 +149,9 @@ class GymDb {
 
   /// Restore ke liye: DB band karo (file badalne se pehle), phir agla call nayi file kholega.
   Future<void> close() async {
+    try {
+      await _opening; // khulti hui DB bhi band ho
+    } catch (_) {}
     final d = _db;
     _db = null;
     _columns.clear();

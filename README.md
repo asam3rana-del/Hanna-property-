@@ -14,6 +14,9 @@ Dhancha (login, roles, backup, sync, update, PDF) Hanna School wala hai.
 - **Reports** — munafa = mili hui commission − dealer ko diya − kharche. Property ki qeemat aur amanat aamdani nahi.
 - **Staff logins** — Staff: property, client, match. Manager: + saude, raqam, kharche, reports. Owner: sab kuch + audit log.
 
+**Backup / restore:** restore se pehle sync rukti hai aur na-bheja data bheja jata hai; restore ke baad pehle cloud se milaan (naya record jeetta hai), phir sirf
+wahi upar jata hai jo cloud par nahi. Tests: `test/restore_test.dart`.
+
 Marla ka size (225 / 272.25 sq ft) har property ke saath mehfooz hota hai; Settings sirf nayi property ke liye default hai.
 
 ## Build (GitHub Actions)

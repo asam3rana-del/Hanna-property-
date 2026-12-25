@@ -11,14 +11,35 @@ import 'package:sqflite/sqflite.dart';
 import '../db/gym_db.dart';
 import '../db/user_repository.dart';
 import '../sync/gym_sync.dart';
+import '../utils/loc.dart';
 import 'audit.dart';
 import 'photo_service.dart';
+
+/// Restore ka natija.
+class RestoreResult {
+  final bool ok;
+  final String message;
+  const RestoreResult(this.ok, this.message);
+}
 
 /// Backup / Restore + roz ka khud-kaar (auto) backup (aakhri 7 din device par).
 class BackupService {
   BackupService._();
 
   static bool get _desktop => !kIsWeb && (Platform.isWindows || Platform.isLinux || Platform.isMacOS);
+
+  /// Ek waqt mein ek hi backup / restore (warna roz ka backup adhi badli hui file ki copy bana sakta tha).
+  static bool _busy = false;
+
+  static Future<T> _alone<T>(Future<T> Function() job) async {
+    if (_busy) throw StateError(Loc.t('Another backup is running. Try again in a minute.', 'دوسرا بیک اپ چل رہا ہے۔ ایک منٹ بعد دوبارہ کریں۔'));
+    _busy = true;
+    try {
+      return await job();
+    } finally {
+      _busy = false;
+    }
+  }
 
   static String _stamp() {
     final n = DateTime.now();
@@ -95,27 +116,73 @@ class BackupService {
     if (_desktop) {
       final path = await FilePicker.platform.saveFile(dialogTitle: 'Save backup', fileName: name);
       if (path == null || path.isEmpty) return 'Cancelled';
-      await _snapshot(path);
+      await _alone(() => _snapshot(path));
       return 'Backup saved: $path';
     }
     final tmp = await getTemporaryDirectory();
-    final f = await _snapshot(p.join(tmp.path, name));
+    final f = await _alone(() => _snapshot(p.join(tmp.path, name)));
     await Share.shareXFiles([XFile(f.path)], subject: 'Hanna Property backup ${_stamp()}');
     return 'Backup ready — save it to Google Drive / WhatsApp / USB';
   }
 
-  /// File chun kar poora data us backup se badal do. Wapas: message (null = cancel).
-  /// Restore is refused unless a verified safety snapshot can be made first.
-  /// The selected backup is staged and validated beside the live DB, then swapped
-  /// with a rollback file so a failed copy/open never leaves a partial database.
-  static Future<String?> restoreBackup() async {
+  /// Restore ke liye file chuno. null = cancel.
+  static Future<File?> pickBackup() async {
     final res = await FilePicker.platform.pickFiles(type: FileType.any, withData: false);
     final path = res?.files.single.path;
-    if (path == null) return null;
-    final file = File(path);
-    final problem = await checkBackupFile(file);
-    if (problem != null) return 'This file cannot be restored: $problem';
+    return path == null ? null : File(path);
+  }
 
+  /// Cloud laga ho aur backup mein is device ka ek bhi client / property na mile => shayad doosri agency ka backup
+  /// (restore karne se do agencies ka data cloud par mil jata).
+  static Future<bool> looksForeign(File file) async {
+    try {
+      if (!await GymSync.isConfigured()) return false;
+      return await sharesNothing(file);
+    } catch (_) {
+      return false;
+    }
+  }
+
+  @visibleForTesting
+  static Future<bool> sharesNothing(File file) async {
+    final live = await GymDb.instance.database;
+    final db = await openDatabase(file.path, readOnly: true, singleInstance: false);
+    try {
+      Future<Set<Object?>> ids(Database d) async => {
+            for (final t in ['clients', 'properties'])
+              for (final r in await d.query(t, columns: ['id'])) r['id'],
+          };
+      final here = await ids(live), there = await ids(db);
+      return here.isNotEmpty && there.isNotEmpty && here.intersection(there).isEmpty;
+    } finally {
+      await db.close();
+    }
+  }
+
+  /// Poora data [file] wale backup se badal do.
+  ///  1. Chalti sync rukti hai (Hanna POS wala hal — tafseel GymSync mein).
+  ///  2. Maujooda data ki jaanchi hui hifazati copy; na bane to restore nahi.
+  ///  3. File DB ke barabar mein rakh kar jaanch, phir badalna; kuch bhi ghalat ho to purana data wapas.
+  static Future<RestoreResult> restoreFrom(File file) async {
+    final problem = await checkBackupFile(file);
+    if (problem != null) return RestoreResult(false, Loc.t('This file cannot be restored: $problem', 'یہ فائل بحال نہیں ہو سکتی: $problem'));
+    try {
+      return await _alone(() async {
+        await GymSync.instance.holdForRestore();
+        try {
+          final problem = await GymDb.instance.exclusive(() => _swap(file));
+          return problem == null ? RestoreResult(true, Loc.t('Restore complete ✓', 'بحالی مکمل ✓')) : RestoreResult(false, problem);
+        } finally {
+          GymSync.instance.releaseAfterRestore();
+        }
+      });
+    } catch (e) {
+      return RestoreResult(false, e is StateError ? e.message : '$e');
+    }
+  }
+
+  /// null = kamyab, warna wajah (purana data wapas aa chuka).
+  static Future<String?> _swap(File file) async {
     final dbPath = await GymDb.instance.path;
     final stamp = DateTime.now().microsecondsSinceEpoch;
     final staged = File('$dbPath.restore-stage-$stamp');
@@ -126,6 +193,7 @@ class BackupService {
     try {
       final dir = await _autoDir();
       await _snapshot(p.join(dir.path, 'before-restore-$stamp.hfbackup'));
+      _keepNewest(dir, 'before-restore-', 3);
     } catch (e) {
       return 'Restore cancelled: a verified safety backup could not be created. $e';
     }
@@ -180,7 +248,7 @@ class BackupService {
         } catch (_) {}
       }
       originalMoved = false;
-      return 'Restore complete ✓';
+      return null;
     } catch (e) {
       // Covers copy/rename failures, including Windows file replacement failures.
       try {
@@ -217,6 +285,16 @@ class BackupService {
     return d;
   }
 
+  static void _keepNewest(Directory dir, String prefix, int keep) {
+    final files = dir.listSync().whereType<File>().where((f) => p.basename(f.path).startsWith(prefix)).toList()
+      ..sort((a, b) => p.basename(b.path).compareTo(p.basename(a.path)));
+    for (final f in files.skip(keep)) {
+      try {
+        f.deleteSync();
+      } catch (_) {}
+    }
+  }
+
   /// App khulne par din mein ek dafa. Aakhri 7 rakhta hai.
   static Future<void> autoBackupIfDue() async {
     try {
@@ -226,16 +304,10 @@ class BackupService {
       final dayKey = tag.isEmpty ? 'auto_backup_day' : 'auto_backup_day_$tag';
       if (prefs.getString(dayKey) == today) return;
       final dir = await _autoDir();
-      final made = await _snapshot(p.join(dir.path, tag.isEmpty ? 'auto-$today.hfbackup' : 'auto-$today-$tag.hfbackup'));
+      final made = await _alone(() => _snapshot(p.join(dir.path, tag.isEmpty ? 'auto-$today.hfbackup' : 'auto-$today-$tag.hfbackup')));
       await prefs.setString(dayKey, today);
       await copyToMirror(made);
-      final files = dir.listSync().whereType<File>().where((f) => p.basename(f.path).startsWith('auto-')).toList()
-        ..sort((a, b) => b.path.compareTo(a.path));
-      for (final f in files.skip(7)) {
-        try {
-          f.deleteSync();
-        } catch (_) {}
-      }
+      _keepNewest(dir, 'auto-', 7);
     } catch (_) {}
   }
 
@@ -292,7 +364,8 @@ class BackupService {
   static Future<bool> mirrorNow() async {
     try {
       final dir = await _autoDir();
-      final made = await _snapshot(p.join(dir.path, 'manual-${_stamp()}.hfbackup'));
+      final made = await _alone(() => _snapshot(p.join(dir.path, 'manual-${_stamp()}.hfbackup')));
+      _keepNewest(dir, 'manual-', 3);
       return await copyToMirror(made);
     } catch (_) {
       return false;

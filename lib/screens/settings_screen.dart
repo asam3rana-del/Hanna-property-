@@ -192,27 +192,90 @@ class _SettingsScreenState extends State<SettingsScreen> {
     }
   }
 
-  Future<void> _restore() async {
+  /// [from] = is device ka auto backup; warna file chuni jati hai.
+  Future<void> _restore([File? from]) async {
+    final cloud = await GymSync.isConfigured();
+    if (!mounted) return;
     final ok = await confirm(
       context,
       Loc.t('Restore from backup?', 'بیک اپ سے بحال کریں؟'),
-      Loc.t('ALL current data on this device will be replaced by the backup file. A safety copy is kept first.',
-          'اس ڈیوائس کا موجودہ سارا ڈیٹا بیک اپ فائل سے بدل جائے گا۔ پہلے ایک حفاظتی کاپی بن جائے گی۔'),
-      yes: Loc.t('Choose file', 'فائل چنیں'),
+      [
+        Loc.t('ALL current data on this device will be replaced by the backup file. A safety copy is kept first.',
+            'اس ڈیوائس کا موجودہ سارا ڈیٹا بیک اپ فائل سے بدل جائے گا۔ پہلے ایک حفاظتی کاپی بن جائے گی۔'),
+        if (cloud)
+          Loc.t('Cloud sync is on: newer records from the cloud will come back after the restore.',
+              'کلاؤڈ سنک آن ہے: بحالی کے بعد کلاؤڈ کے نئے ریکارڈ واپس آ جائیں گے۔'),
+      ].join('\n\n'),
+      yes: from == null ? Loc.t('Choose file', 'فائل چنیں') : Loc.t('Restore', 'بحال کریں'),
       danger: true,
     );
     if (!ok) return;
+    final file = from ?? await BackupService.pickBackup();
+    if (file == null || !mounted) return;
+    final problem = await BackupService.checkBackupFile(file);
+    if (!mounted) return;
+    if (problem != null) {
+      toast(context, Loc.t('This file cannot be restored: $problem', 'یہ فائل بحال نہیں ہو سکتی: $problem'));
+      return;
+    }
+    if (await BackupService.looksForeign(file)) {
+      if (!mounted) return;
+      final go = await confirm(
+        context,
+        Loc.t('Is this your backup?', 'کیا یہ آپ ہی کا بیک اپ ہے؟'),
+        Loc.t('Nothing in this file matches the data on this device. If it belongs to another agency, both will get mixed in the cloud.',
+            'اس فائل کا کوئی ریکارڈ اس ڈیوائس سے نہیں ملتا۔ اگر یہ دوسری ایجنسی کا ہے تو کلاؤڈ پر دونوں کا ڈیٹا مل جائے گا۔'),
+        yes: Loc.t('Yes, restore', 'جی، بحال کریں'),
+        danger: true,
+      );
+      if (!go) return;
+    }
+    if (!mounted) return;
+    final nav = Navigator.of(context, rootNavigator: true);
+    final unsent = await _wait(Loc.t('Sending your latest entries…', 'تازہ انٹریاں بھیجی جا رہی ہیں…'), GymSync.instance.sendUnsent);
+    if (!mounted) return;
+    if (unsent > 0) {
+      final go = await confirm(
+        context,
+        Loc.t('$unsent entries are not in the cloud', '$unsent انٹریاں کلاؤڈ پر نہیں گئیں'),
+        Loc.t('Check the internet and try again. If you restore now, they stay only in the safety copy and other devices never get them.',
+            'انٹرنیٹ دیکھ کر دوبارہ کریں۔ ابھی بحال کیا تو یہ صرف حفاظتی کاپی میں رہیں گی اور دوسری ڈیوائسز کو نہیں ملیں گی۔'),
+        yes: Loc.t('Restore anyway', 'پھر بھی بحال کریں'),
+        danger: true,
+      );
+      if (!go || !mounted) return;
+    }
+    final r = await _wait(Loc.t('Restoring… do not close the app', 'بحال ہو رہا ہے… ایپ بند نہ کریں'), () => BackupService.restoreFrom(file));
+    if (!mounted) return;
+    toast(context, r.message);
+    if (r.ok) {
+      await Session.clear();
+      nav.pushAndRemoveUntil(MaterialPageRoute(builder: (_) => const LoginScreen()), (_) => false);
+    }
+  }
+
+  /// Kaam ke dauran band na hone wala dialog.
+  Future<T> _wait<T>(String text, Future<T> Function() job) async {
+    final nav = Navigator.of(context, rootNavigator: true);
+    showDialog<void>(
+      context: context,
+      barrierDismissible: false,
+      builder: (_) => PopScope(
+        canPop: false,
+        child: AlertDialog(
+          backgroundColor: pal.card,
+          content: Row(children: [
+            CircularProgressIndicator(color: pal.gold),
+            const SizedBox(width: 18),
+            Expanded(child: Text(text, style: TextStyle(color: pal.ink))),
+          ]),
+        ),
+      ),
+    );
     try {
-      final msg = await BackupService.restoreBackup();
-      if (msg == null || !mounted) return;
-      toast(context, msg);
-      if (msg.startsWith('Restore complete')) {
-        await Session.clear();
-        if (!mounted) return;
-        Navigator.of(context).pushAndRemoveUntil(MaterialPageRoute(builder: (_) => const LoginScreen()), (_) => false);
-      }
-    } catch (e) {
-      if (mounted) toast(context, 'Restore failed: $e');
+      return await job();
+    } finally {
+      nav.pop();
     }
   }
 
@@ -302,10 +365,22 @@ class _SettingsScreenState extends State<SettingsScreen> {
             leading: Icon(Icons.inventory_2_outlined, color: pal.gold),
             title: Text(p.basename(f.path), style: TextStyle(color: pal.ink, fontSize: 13.5)),
             subtitle: Text('${(f.lengthSync() / 1024).toStringAsFixed(0)} KB', style: TextStyle(color: pal.muted, fontSize: 12)),
-            trailing: IconButton(
-              icon: Icon(Icons.share, color: pal.gold),
-              onPressed: () => BackupService.shareFile(File(f.path)),
-            ),
+            trailing: Row(mainAxisSize: MainAxisSize.min, children: [
+              if (Session.isAdmin)
+                IconButton(
+                  tooltip: Loc.t('Restore', 'بحال کریں'),
+                  icon: Icon(Icons.settings_backup_restore, color: pal.amber),
+                  onPressed: () {
+                    Navigator.pop(ctx);
+                    _restore(f);
+                  },
+                ),
+              IconButton(
+                tooltip: Loc.t('Share', 'شیئر کریں'),
+                icon: Icon(Icons.share, color: pal.gold),
+                onPressed: () => BackupService.shareFile(File(f.path)),
+              ),
+            ]),
           ),
       ]),
     );

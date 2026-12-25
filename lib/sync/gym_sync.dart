@@ -65,6 +65,70 @@ class GymSync {
     return GymDb.syncTables.where((table) => !receptionRestricted.contains(table)).toList();
   }
 
+  // ---------------- restore ke saath (Hanna POS wala hal, Dec 25) ----------------
+  //
+  // Masla 1: restore ke waqt chalti sync baad mein apna pull-nishan likh deti thi, restore ka "sab dobara lao" mit
+  //          jata aur devices hamesha mukhtalif rehte.
+  // Masla 2: restore ke baad pehli sync backup ka SARA purana data pehle upar bhejti thi — cloud ke naye record
+  //          (naye saude, raqam) purane se dab jate.
+  // Ab: restore se pehle sync rokti hai aur chalti ka intezar; [_gen] badalne par purani sync kuch nahi likhti; aur
+  // restore ke baad pehle cloud se poora milaan (naya jeetta hai), phir sirf wahi upar jo cloud par nahi / purana hai.
+
+  static bool _held = false;
+  static int _gen = 0;
+  static const _kReconcile = 'sync_reconcile';
+  Future<String>? _current;
+
+  @visibleForTesting
+  static SyncCloud? testCloud;
+
+  /// Restore shuru: nayi sync band, chalti ka intezar. Atki rahe to [_gen] us ko kuch likhne nahi deta.
+  Future<void> holdForRestore({Duration wait = const Duration(seconds: 30)}) async {
+    _held = true;
+    _debounce?.cancel();
+    try {
+      await _current?.timeout(wait);
+    } catch (_) {}
+    _gen++;
+  }
+
+  /// Restore khatam (kamyab ya nakaam).
+  void releaseAfterRestore() {
+    _held = false;
+    if (_pushDelay != null) Timer(const Duration(seconds: 2), () => syncNow());
+  }
+
+  static void _sameGen(int gen) {
+    if (gen != _gen) throw StateError(Loc.t('Stopped for backup restore', 'بیک اپ بحالی کی وجہ سے روکا گیا'));
+  }
+
+  /// Restore se pehle: is device ka na-bheja data cloud par bhejne ki koshish. Wapas: kitni entries phir bhi baqi hain.
+  /// Cloud laga hi na ho to 0.
+  Future<int> sendUnsent({Duration wait = const Duration(seconds: 90)}) async {
+    try {
+      if (testCloud == null && !await isConfigured()) return 0;
+      Future<int> left() async {
+        var n = 0;
+        for (final t in _tablesForDevice) {
+          // Staff / settings sirf owner ka device bhejta hai.
+          if (!_isOwnerDevice && (t == 'users' || t == 'settings')) continue;
+          n += await GymDb.instance.count(
+              'SELECT COUNT(*) FROM $t WHERE dirty = 1${t == 'settings' ? " AND id NOT IN ('${localOnlySettings.join("','")}')" : ''}');
+        }
+        return n;
+      }
+
+      if (await left() == 0) return 0;
+      try {
+        await _current?.timeout(wait);
+        await syncNow().timeout(wait);
+      } catch (_) {}
+      return await left();
+    } catch (_) {
+      return 0; // DB hi kharab ho to restore hi ilaaj hai — na roko
+    }
+  }
+
   bool _running = false;
   bool _again = false;
   Timer? _debounce;
@@ -188,18 +252,32 @@ class GymSync {
   // ---------------- sync ----------------
 
   /// Wapas: user ke liye ek line ka natija.
-  Future<String> syncNow() async {
+  Future<String> syncNow() {
+    if (_held) return Future.value(Loc.t('Backup is being restored — sync will run after it', 'بیک اپ بحال ہو رہا ہے — سنک اس کے بعد چلے گا'));
+    if (_running) {
+      _again = true;
+      return Future.value(Loc.t('Sync already running…', 'سنک پہلے سے چل رہا ہے…'));
+    }
+    late final Future<String> f;
+    f = _syncOnce().whenComplete(() {
+      if (identical(_current, f)) _current = null;
+    });
+    return _current = f;
+  }
+
+  Future<String> _syncOnce() async {
+    final gen = _gen;
     if (_running) {
       _again = true;
       return Loc.t('Sync already running…', 'سنک پہلے سے چل رہا ہے…');
     }
     final code = await gymCode();
-    if (code.isEmpty || !await CloudConfigStore.isConfigured()) {
+    if (testCloud == null && (code.isEmpty || !await CloudConfigStore.isConfigured())) {
       final m = Loc.t('Cloud sync is not set up (works offline)', 'کلاؤڈ سنک سیٹ نہیں (آف لائن چل رہا ہے)');
       status.value = status.value.copyWith(running: false, ok: true, message: m);
       return m;
     }
-    try {
+    if (testCloud == null) try {
       final c = await Connectivity().checkConnectivity();
       if (c.every((e) => e == ConnectivityResult.none)) {
         final m = Loc.t('Offline — will sync when internet is back', 'آف لائن — انٹرنیٹ آنے پر سنک ہو گا');
@@ -208,11 +286,12 @@ class GymSync {
       }
     } catch (_) {}
 
+    if (_running || _held) return Loc.t('Sync already running…', 'سنک پہلے سے چل رہا ہے…');
     _running = true;
     status.value = status.value.copyWith(running: true, message: Loc.t('Syncing…', 'سنک ہو رہا ہے…'));
     try {
       // Ghadi bahut ghalat ho to sync roko (warna "kaun sa record naya" ka faisla ulat jata hai).
-      final clock = await ClockCheck.problem();
+      final clock = testCloud == null ? await ClockCheck.problem() : null;
       if (clock != null) {
         status.value = status.value.copyWith(running: false, ok: false, message: clock);
         return clock;
@@ -254,22 +333,36 @@ class GymSync {
       final fullAt = p0.getInt(fullKey) ?? 0;
       final full = state == null || state.isEmpty || nowMs0 - fullAt > 6 * 3600 * 1000 || nowMs0 < fullAt;
 
-      var pushed = 0;
-      for (final t in _tablesForDevice) {
-        pushed += await _push(cloud, t);
-      }
       var pulled = 0;
       var membersPulled = 0;
+      // Restore / nayi agency code ke baad: pehle cloud se milaan, phir push (upar wala note).
+      if (p0.getBool(_kReconcile) ?? false) {
+        for (final t in _tablesForDevice) {
+          if (t == 'audit_log' && !_isOwnerDevice) continue;
+          final n = await _pull(cloud, code, t, gen, settle: true);
+          pulled += n;
+          if (t == 'property_photos') membersPulled += n;
+        }
+        _sameGen(gen);
+        await p0.remove(_kReconcile); // sab table mil gaye; beech mein net gaya to agli dafa yahin se
+      }
+
+      var pushed = 0;
+      for (final t in _tablesForDevice) {
+        pushed += await _push(cloud, t, gen);
+      }
       for (final t in _tablesForDevice) {
         if (t == 'audit_log' && !_isOwnerDevice) continue; // staff can append audit events; only owner may read them.
         final seenKey = 'sync_seen_${code}_$t';
         final stamp = state?[t] ?? 0;
         if (!full && stamp <= (p0.getInt(seenKey) ?? 0)) continue; // is table mein kuch naya nahi
-        final n = await _pull(cloud, code, t);
+        final n = await _pull(cloud, code, t, gen);
         pulled += n;
-        if (t == 'property_photos') membersPulled = n;
+        if (t == 'property_photos') membersPulled += n;
+        _sameGen(gen);
         if (stamp > 0) await p0.setInt(seenKey, stamp);
       }
+      _sameGen(gen);
       if (full) await p0.setInt(fullKey, nowMs0);
       // Doosre device ne property ki tasveer badli ho to purani cache na dikhe.
       if (membersPulled > 0) PhotoService.clearAll();
@@ -334,7 +427,7 @@ class GymSync {
           'ID: $uid، field gym = آپ کا ایجنسی کوڈ۔ پھر دوبارہ سنک کریں۔');
 
   /// null = theek (ya purane rules — tables khud batayenge). Warna user ke liye wajah.
-  Future<String?> _checkMember(_Cloud cloud, String code) async {
+  Future<String?> _checkMember(SyncCloud cloud, String code) async {
     try {
       final m = await cloud.getTop('gym_members/${cloud.uid}');
       if (m == null) return notAddedMessage(cloud.uid);
@@ -367,7 +460,7 @@ class GymSync {
   /// Firebase Console mein is device par `owner: true` hai? (devices ki list / hatana sirf us par.)
   bool get isOwnerDevice => _isOwnerDevice;
 
-  Future<(_Cloud, String)> _readyCloud() async {
+  Future<(SyncCloud, String)> _readyCloud() async {
     final code = await gymCode();
     if (code.isEmpty || !await CloudConfigStore.isConfigured()) throw StateError('Cloud sync is not set up');
     final cloud = await _cloud(code);
@@ -403,7 +496,9 @@ class GymSync {
   /// PC = REST, mobile = Firebase SDK.
   static bool get usesRest => !kIsWeb && Platform.isWindows;
 
-  Future<_Cloud> _cloud(String code) async {
+  Future<SyncCloud> _cloud(String code) async {
+    final fake = testCloud;
+    if (fake != null) return fake;
     if (usesRest) {
       await FirestoreRest.instance.idToken().timeout(const Duration(seconds: 40));
       final uid = await FirestoreRest.instance.currentUid() ?? '';
@@ -451,7 +546,8 @@ class GymSync {
     return Loc.t('Sync failed: $e', 'سنک ناکام: $e');
   }
 
-  Future<int> _push(_Cloud cloud, String table) async {
+  Future<int> _push(SyncCloud cloud, String table, int gen) async {
+    _sameGen(gen);
     final db = await GymDb.instance.database;
     // Staff accounts and gym-wide settings are authoritative on the owner device only.
     // Non-owner devices still pull them, but must not attempt writes that Firestore rejects.
@@ -482,6 +578,7 @@ class GymSync {
         sent.add(r);
       }
       if (sent.isNotEmpty) {
+        _sameGen(gen);
         await cloud.setAll(table, docs).timeout(const Duration(seconds: 90));
         _writes += docs.length + 1; // +1 = _state/tables ka nishan
         for (final r in sent) {
@@ -499,7 +596,10 @@ class GymSync {
   /// Pull ka cursor: (server_at, doc id). Sirf waqt par cursor rakhna ghalat tha — ek push batch (400 docs)
   /// ko server ek hi waqt deta hai, aur page 300 ka tha: baqi 100 "isi waqt ke baad" wali query mein kabhi na
   /// aate. Ab usi waqt ke andar doc id se aage barhte hain, koi doc nahi chhoota.
-  Future<int> _pull(_Cloud cloud, String code, String table) async {
+  ///
+  /// [settle] (milaan): cloud wali row bilkul yahi ho to "bhejni hai" ka nishan hata do.
+  Future<int> _pull(SyncCloud cloud, String code, String table, int gen, {bool settle = false}) async {
+    _sameGen(gen);
     final prefs = await SharedPreferences.getInstance();
     final key = 'sync_pull_${code}_$table';
     final idKey = 'sync_pull_id_${code}_$table';
@@ -513,8 +613,12 @@ class GymSync {
       final docs = await cloud.pageAfter(table, since, lastId, page).timeout(Duration(seconds: usesRest ? 120 : 90));
       _reads += docs.isEmpty ? 1 : docs.length; // khali query bhi 1 read
       if (docs.isEmpty) break;
+      _sameGen(gen);
       await db.transaction((txn) async {
         for (final d in docs) {
+          if (settle) {
+            await txn.update(table, {'dirty': 0}, where: 'id = ? AND updated_at = ?', whereArgs: [d.id, _asInt(d.data['updated_at'])]);
+          }
           if (await _apply(txn, table, d.id, d.data, cols)) applied++;
         }
       });
@@ -522,6 +626,7 @@ class GymSync {
       if (last.serverMicros < since || (last.serverMicros == since && last.id == lastId)) break; // aage nahi barha
       since = last.serverMicros;
       lastId = last.id;
+      _sameGen(gen);
       await prefs.setInt(key, since);
       await prefs.setString(idKey, lastId);
       if (docs.length < page) break;
@@ -578,9 +683,10 @@ class GymSync {
     return v.toString();
   }
 
-  /// Gym code badalne / naye gym se jurne par: is device ka sab data dobara upar bhejo aur neeche se sab lo.
+  /// Restore / gym code badalne par: agli sync pehle cloud se poora milaan kare, phir jo cloud par nahi wo bheje.
   static Future<void> resetMarkers() async {
     final p = await SharedPreferences.getInstance();
+    await p.setBool(_kReconcile, true);
     for (final k in p.getKeys().toList()) {
       if (k.startsWith('sync_pull_') || k.startsWith('sync_seen_') || k.startsWith('sync_full_at_') || k == 'sync_member_ok') {
         await p.remove(k);
@@ -611,7 +717,7 @@ class CloudDevice {
   const CloudDevice({required this.uid, required this.name, this.owner = false, this.isThis = false});
 }
 
-abstract class _Cloud {
+abstract class SyncCloud {
   /// Is device ka cloud user (anonymous UID).
   String get uid;
 
@@ -633,7 +739,7 @@ abstract class _Cloud {
   Future<List<CloudDoc>> pageAfter(String table, int since, String lastId, int limit);
 }
 
-class _SdkCloud implements _Cloud {
+class _SdkCloud implements SyncCloud {
   _SdkCloud(this.fs, this.root, this.uid);
   final FirebaseFirestore fs;
   final DocumentReference<Map<String, dynamic>> root;
@@ -698,7 +804,7 @@ class _SdkCloud implements _Cloud {
   }
 }
 
-class _RestCloud implements _Cloud {
+class _RestCloud implements SyncCloud {
   _RestCloud(this.code, this.uid);
   final String code;
   @override
